@@ -1,7 +1,7 @@
 name: campus_app
 description: "重交校园助手 - 课程表、校园卡、电费一体化管理"
 publish_to: 'none'
-version: 1.0.7+2204
+version: 1.0.8-preview.1+2205
 
 environment:
   sdk: ^3.11.0
