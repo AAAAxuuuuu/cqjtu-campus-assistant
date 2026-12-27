@@ -43,6 +43,9 @@ class ElectricityNotifier extends SimpleCachedResourceNotifier<String> {
   Duration get automaticRefreshInterval => pollingInterval();
 
   @override
+  Duration? get cacheFreshness => const Duration(minutes: 15);
+
+  @override
   Object? encode(String data) => data;
 
   @override

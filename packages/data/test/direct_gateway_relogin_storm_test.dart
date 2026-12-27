@@ -50,6 +50,13 @@ class _ExpiringTransport {
     List<int>? body,
   }) async {
     if (uri.host == 'ids.cqjtu.edu.cn') {
+      if (uri.path.contains('checkNeedCaptcha.htl')) {
+        return const SchoolHttpResponse(
+          statusCode: 200,
+          headers: {'content-type': 'application/json'},
+          body: '{"isNeed":false}',
+        );
+      }
       if (method == 'GET') {
         casLoginPageGets++;
         // Yield so concurrent callers get a chance to interleave here.

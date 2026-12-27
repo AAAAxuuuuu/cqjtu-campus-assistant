@@ -208,4 +208,38 @@ void main() {
       expect(container.read(payCodeProvider).token, 'pay-code-token');
     },
   );
+
+  test(
+    'forceBalanceRefresh refreshes balance while respecting pay code debounce',
+    () async {
+      final gateway = TrackingCampusGateway();
+      final container = ProviderContainer(
+        overrides: [campusGatewayProvider.overrideWithValue(gateway)],
+      );
+      addTearDown(container.dispose);
+      container.read(credentialsProvider.notifier).set('student', 'password');
+
+      await refreshCampusCardOnEntry(
+        container.read(campusCardBalanceProvider.notifier),
+        container.read(payCodeProvider.notifier),
+        forceRefresh: false,
+        forceBalanceRefresh: true,
+        refreshPayCode: true,
+      );
+
+      expect(gateway.balanceForceRefreshValues, [true]);
+      expect(gateway.payCodeCalls, 1);
+
+      await refreshCampusCardOnEntry(
+        container.read(campusCardBalanceProvider.notifier),
+        container.read(payCodeProvider.notifier),
+        forceRefresh: false,
+        forceBalanceRefresh: true,
+        refreshPayCode: true,
+      );
+
+      expect(gateway.balanceForceRefreshValues, [true, true]);
+      expect(gateway.payCodeCalls, 1);
+    },
+  );
 }

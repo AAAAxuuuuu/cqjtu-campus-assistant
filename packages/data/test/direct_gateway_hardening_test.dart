@@ -50,6 +50,7 @@ class _ScriptedTransport {
       })> requests = [];
   final List<Future<SchoolHttpResponse> Function(String method, Uri uri)>
       handlers = [];
+  Future<SchoolHttpResponse> Function(String method, Uri uri)? captchaResponder;
 
   Future<SchoolHttpResponse> call(
     String method,
@@ -58,6 +59,17 @@ class _ScriptedTransport {
     List<int>? body,
   }) async {
     requests.add((method: method, uri: uri, headers: headers, body: body));
+    if (uri.path.contains('checkNeedCaptcha.htl')) {
+      final override = captchaResponder;
+      if (override != null) {
+        return override(method, uri);
+      }
+      return const SchoolHttpResponse(
+        statusCode: 200,
+        headers: {'content-type': 'application/json'},
+        body: '{"isNeed":false}',
+      );
+    }
     if (handlers.isEmpty) {
       return SchoolHttpResponse(statusCode: 404, headers: const {}, body: '');
     }
@@ -105,7 +117,27 @@ class _MockSessionStore extends SelfHostedSessionStore {
   bool allowAutoLogin = true;
   final Map<String, String> storedCas = {};
   final Map<String, String> storedJwg = {};
+  final Map<String, String> storedEcard = {};
   final Set<String> _brokenUsers = {};
+  final Map<String, int> securityFailuresByUser = {};
+  final Set<String> _securityCooldownUsers = {};
+
+  @override
+  Future<bool> isInSecurityCooldown(String username, {DateTime? now}) async =>
+      _securityCooldownUsers.contains(username);
+
+  @override
+  Future<void> recordSecurityFailure(String username, {DateTime? now}) async {
+    securityFailuresByUser[username] =
+        (securityFailuresByUser[username] ?? 0) + 1;
+    _securityCooldownUsers.add(username);
+  }
+
+  @override
+  Future<void> resetSecurityFailures(String username) async {
+    securityFailuresByUser.remove(username);
+    _securityCooldownUsers.remove(username);
+  }
 
   @override
   Future<bool> isAuthCircuitBroken(String username) async =>
@@ -156,9 +188,13 @@ class _MockSessionStore extends SelfHostedSessionStore {
   }
 
   @override
-  Future<String?> loadEcardCookies(String username) async => null;
+  Future<String?> loadEcardCookies(String username) async =>
+      storedEcard[username];
   @override
-  Future<void> saveEcardCookies(String username, String cookies) async {}
+  Future<void> saveEcardCookies(String username, String cookies) async {
+    storedEcard[username] = cookies;
+  }
+
   @override
   Future<String?> loadSessionId(String username) async => null;
   @override
@@ -424,7 +460,7 @@ void main() {
           isA<SessionExpiredFailure>().having(
             (f) => f.message,
             'message',
-            '自动登录已达每小时上限（6次），请稍后重试或手动登录',
+            '自动登录已达每小时上限（2次），请稍后重试或手动登录',
           ),
         ),
       );
@@ -484,7 +520,7 @@ void main() {
           isA<SessionExpiredFailure>().having(
             (f) => f.message,
             'message',
-            '自动登录已达每小时上限（6次），请稍后重试或手动登录',
+            '自动登录已达每小时上限（2次），请稍后重试或手动登录',
           ),
         ),
       );
@@ -562,7 +598,7 @@ void main() {
           isA<SessionExpiredFailure>().having(
             (f) => f.message,
             'message',
-            '自动登录已达每小时上限（6次），请稍后重试或手动登录',
+            '自动登录已达每小时上限（2次），请稍后重试或手动登录',
           ),
         ),
       );
@@ -783,20 +819,16 @@ void main() {
       // getSchedule requests scheduleUrl
       transport.handlers.add((method, uri) async => _html(_validTimetableHtml));
 
-      // 2. getElecBalance:
-      // isSessionValid probes scheduleUrl
-      transport.handlers.add((method, uri) async => _html(_validTimetableHtml));
-      // elec ensureEcardAuth probes ecardPayeleUrl
+      // 2. getElecBalance (decoupled from jwgln — no scheduleUrl probe!):
+      // elec ensureEcardSession probes ecardPayeleUrl directly
       transport.handlers.add((method, uri) async =>
           _html('<html><body>welcome to ecard payele</body></html>'));
       // getElecBalance requests ecardEleresultUrl
       transport.handlers.add((method, uri) async => _html(
           '<html><body><div class="weui-cells"><label class="weui-label">剩余电量</label></div><div class="weui-cell__bd">55.20</div></body></html>'));
 
-      // 3. getCampusCardBalance:
-      // isSessionValid probes scheduleUrl
-      transport.handlers.add((method, uri) async => _html(_validTimetableHtml));
-      // card ensureEcardAuth probes ecardPayeleUrl
+      // 3. getCampusCardBalance (decoupled from jwgln — no scheduleUrl probe!):
+      // card ensureEcardSession probes ecardPayeleUrl directly
       transport.handlers.add((method, uri) async =>
           _html('<html><body>welcome to ecard payele</body></html>'));
       // getCampusCardBalance requests ecardIndexUrl
@@ -1095,6 +1127,224 @@ void main() {
       await expectLater(
         () => gateway.loginWithTicket('user_ticket_custom', 'ST-12345'),
         throwsA(isA<AuthInvalidFailure>()),
+      );
+    });
+
+    test(
+        'checkNeedCaptcha returning isNeed=true throws CaptchaRequiredFailure with 0 CAS POSTs and locks silent login until manual web login',
+        () async {
+      final store = _MockSessionStore();
+      final transport = _ScriptedTransport();
+      transport.captchaResponder = (method, uri) async => _html(
+            '{"isNeed":true}',
+          );
+      transport.handlers.add((method, uri) async => _html(_loginPageHtml));
+
+      final gateway = DirectSchoolCampusGateway(
+        sessionStore: store,
+        transport: transport.call,
+      );
+
+      await expectLater(
+        () => gateway.getSchedule('user_slider', 'secret'),
+        throwsA(isA<CaptchaRequiredFailure>()),
+      );
+
+      final casPosts = transport.requests.where(
+        (r) => r.method == 'POST' && r.uri.host == 'ids.cqjtu.edu.cn',
+      );
+      expect(casPosts, isEmpty);
+      expect(store.securityFailuresByUser['user_slider'], 1);
+      expect(await store.isInSecurityCooldown('user_slider'), isTrue);
+
+      // Subsequent silent call in the same session rethrows CaptchaRequiredFailure with 0 network requests
+      final reqCountBefore = transport.requests.length;
+      await expectLater(
+        () => gateway.getSchedule('user_slider', 'secret'),
+        throwsA(isA<CaptchaRequiredFailure>()),
+      );
+      expect(transport.requests.length, reqCountBefore);
+
+      // Fresh gateway instance sees persisted security cooldown and throws SessionExpiredFailure with 0 network requests
+      final freshGateway = DirectSchoolCampusGateway(
+        sessionStore: store,
+        transport: transport.call,
+      );
+      await expectLater(
+        () => freshGateway.getSchedule('user_slider', 'secret'),
+        throwsA(isA<SessionExpiredFailure>()),
+      );
+      expect(transport.requests.length, reqCountBefore);
+
+      // loginWithCookies resets security cooldown
+      await gateway.loginWithCookies(
+        'user_slider',
+        casCookies: 'CASTGC=tgt-fresh',
+        jwgCookies: 'JSESSIONID=jwg-fresh',
+      );
+      expect(await store.isInSecurityCooldown('user_slider'), isFalse);
+    });
+
+    test(
+        'multiple #showErrorTip spans extract the first non-empty error message and empty template span does not trigger AuthInvalidFailure',
+        () async {
+      final store = _MockSessionStore();
+      final transport = _ScriptedTransport();
+      transport.handlers.addAll([
+        (method, uri) async => _html(_loginPageHtml),
+        (method, uri) async => _html('''
+<html><body>
+  <div id="fidoLoginDiv"><span id="showErrorTip"></span></div>
+  <div id="pwdLoginDiv"><span id="showErrorTip">密码错误</span></div>
+</body></html>
+'''),
+      ]);
+
+      final gateway = DirectSchoolCampusGateway(
+        sessionStore: store,
+        transport: transport.call,
+      );
+
+      await expectLater(
+        () => gateway.loginWithPassword('user_multi_tip', 'wrong'),
+        throwsA(
+          isA<AuthInvalidFailure>().having(
+            (e) => e.message,
+            'message',
+            '密码错误',
+          ),
+        ),
+      );
+
+      // Empty #showErrorTip on a landing page without error text does not falsely trigger _isLoginError
+      final transport2 = _ScriptedTransport();
+      transport2.handlers.addAll([
+        (method, uri) async => _html(_loginPageHtml),
+        (method, uri) async => _html(
+              '<html><body><span id="showErrorTip"></span><div>$_scheduleFrameworkHtml</div></body></html>',
+              cookies: [Cookie('JSESSIONID', 'sess-ok')],
+            ),
+      ]);
+      final gateway2 = DirectSchoolCampusGateway(
+        sessionStore: store,
+        transport: transport2.call,
+      );
+      await gateway2.loginWithPassword('user_empty_tip', 'right');
+    });
+
+    test(
+        'getElecBalance and getCampusCardBalance succeed via CASTGC/ecard cookies even when jwgln returns 412 WAF',
+        () async {
+      final store = _MockSessionStore();
+      store.storedCas['user_ecard_only'] = 'CASTGC=TGT-alive';
+      store.storedEcard['user_ecard_only'] = 'SESSION=ecard-alive';
+
+      final requestedHosts = <String>[];
+      final casPosts = <Uri>[];
+      final gateway = DirectSchoolCampusGateway(
+        sessionStore: store,
+        transport: (method, uri, {headers, body}) async {
+          requestedHosts.add(uri.host);
+          if (method == 'POST' && uri.host == 'ids.cqjtu.edu.cn') {
+            casPosts.add(uri);
+          }
+          if (uri.host == 'jwgln.cqjtu.edu.cn') {
+            return const SchoolHttpResponse(
+              statusCode: 412,
+              headers: {'content-type': 'text/html'},
+              body: r'<html><script>$_ts=1;var r="m";</script></html>',
+            );
+          }
+          if (uri.path.contains('payele')) {
+            return _html('<html><body>ecard payele ok</body></html>');
+          }
+          if (uri.path.contains('eleresult')) {
+            return _html(
+              '<html><body><div class="weui-cells"><label class="weui-label">剩余电量</label></div><div class="weui-cell__bd">33.40</div></body></html>',
+            );
+          }
+          return _html(
+            '<html><body><div><p>账户余额</p></div><div><span>77.80</span></div></body></html>',
+          );
+        },
+      );
+
+      final elec = await gateway.getElecBalance(
+        'user_ecard_only',
+        'pwd',
+        dormParams: {'buildid': '1', 'roomid': '101'},
+      );
+      final card = await gateway.getCampusCardBalance('user_ecard_only', 'pwd');
+
+      expect(elec, '33.40');
+      expect(card, '77.80');
+      expect(requestedHosts.contains('jwgln.cqjtu.edu.cn'), isFalse);
+      expect(casPosts, isEmpty);
+    });
+
+    test(
+        'allowSilentPasswordLogin=false throws SessionExpiredFailure with 0 CAS POSTs when cookies are expired',
+        () async {
+      final store = _MockSessionStore();
+      final transport = _ScriptedTransport();
+      transport.handlers.add(
+        (method, uri) async =>
+            _html('<html><body>authserver/login</body></html>'),
+      );
+
+      final gateway = DirectSchoolCampusGateway(
+        sessionStore: store,
+        allowSilentPasswordLogin: false,
+        transport: transport.call,
+      );
+
+      await expectLater(
+        () => gateway.getSchedule('user_bg_no_post', 'secret'),
+        throwsA(isA<SessionExpiredFailure>()),
+      );
+
+      final casPosts = transport.requests.where(
+        (r) => r.method == 'POST' && r.uri.host == 'ids.cqjtu.edu.cn',
+      );
+      expect(casPosts, isEmpty);
+    });
+
+    test(
+        'POST /authserver/login preserving CASTGC when SSO callback hits 412 WAF saves CASTGC to sessionStore',
+        () async {
+      final store = _MockSessionStore();
+      final transport = _ScriptedTransport();
+      transport.handlers.addAll([
+        (method, uri) async => _html(_loginPageHtml),
+        (method, uri) async => SchoolHttpResponse(
+              statusCode: 302,
+              headers: const {
+                'location':
+                    'https://jwgln.cqjtu.edu.cn/jsxsd/framework/xsMain.jsp',
+              },
+              body: '',
+              cookies: [Cookie('CASTGC', 'TGT-persisted-412')],
+            ),
+        (method, uri) async => const SchoolHttpResponse(
+              statusCode: 412,
+              headers: {'content-type': 'text/html'},
+              body: r'<html><script>$_ts=1;var r="m";</script></html>',
+            ),
+      ]);
+
+      final gateway = DirectSchoolCampusGateway(
+        sessionStore: store,
+        transport: transport.call,
+      );
+
+      await expectLater(
+        () => gateway.getSchedule('user_412_castgc', 'secret'),
+        throwsA(isA<BotChallengeFailure>()),
+      );
+
+      expect(
+        store.storedCas['user_412_castgc'],
+        contains('CASTGC=TGT-persisted-412'),
       );
     });
   });

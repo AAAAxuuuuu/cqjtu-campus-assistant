@@ -395,24 +395,22 @@ void main() {
   });
 
   group(
-      'Adversarial Challenge 2: Auto-Login Rate Limiting (5th vs 6th Attempt)',
+      'Adversarial Challenge 2: Auto-Login Rate Limiting (2nd vs 3rd Attempt)',
       () {
     test(
-        'Attempt 6 allows sync; Attempt 7 blocks sync with ZERO network requests',
+        'Attempt 2 allows sync; Attempt 3 blocks sync with ZERO network requests',
         () async {
       final prefs = await SharedPreferences.getInstance();
       final sessionService = SessionService();
       final now = DateTime(2026, 9, 19, 14, 0, 0);
 
-      // Record 5 attempts in sliding 1-hour window (spaced by 6m to satisfy minInterval)
-      for (var i = 1; i <= 5; i++) {
-        await sessionService.recordAutoLoginAttempt(
-          'adv_user',
-          now: now.subtract(Duration(minutes: 36 - i * 6)),
-        );
-      }
+      // Record 1 attempt 20 minutes ago (quota is 2, minInterval is 15m)
+      await sessionService.recordAutoLoginAttempt(
+        'adv_user',
+        now: now.subtract(const Duration(minutes: 20)),
+      );
 
-      // Check remaining quota before 6th attempt
+      // Check remaining quota before 2nd attempt
       expect(await sessionService.canAttemptAutoLogin('adv_user', now: now),
           isTrue);
       expect(
@@ -420,31 +418,31 @@ void main() {
               now: now),
           1);
 
-      // Attempt 6: Must be allowed to sync
-      final gateway6 = AdversarialMockGateway(
+      // Attempt 2: Must be allowed to sync
+      final gateway2 = AdversarialMockGateway(
         scheduleHandler: (u, p, {semester, forceRefresh = false}) async {
-          return (courses: [sampleCourse(name: '第6次获取成功')], remark: 'OK');
+          return (courses: [sampleCourse(name: '第2次获取成功')], remark: 'OK');
         },
       );
 
-      final result6 = await runBackgroundScheduleSync(
+      final result2 = await runBackgroundScheduleSync(
         prefs: prefs,
         username: 'adv_user',
         password: 'pwd',
         semester: '2026-2027-1',
-        gateway: gateway6,
+        gateway: gateway2,
         sessionService: sessionService,
         now: now,
       );
 
-      expect(result6, isTrue, reason: '6th attempt is within quota (<= 6/hr)');
-      expect(gateway6.scheduleCallCount, 1,
-          reason: 'Network request executed for 6th attempt');
+      expect(result2, isTrue, reason: '2nd attempt is within quota (<= 2/hr)');
+      expect(gateway2.scheduleCallCount, 1,
+          reason: 'Network request executed for 2nd attempt');
 
-      // Now record the 6th attempt in session service
+      // Now record the 2nd attempt in session service
       await sessionService.recordAutoLoginAttempt('adv_user', now: now);
 
-      // Now exactly 6 attempts in sliding 1-hour window
+      // Now exactly 2 attempts in sliding 1-hour window
       expect(await sessionService.canAttemptAutoLogin('adv_user', now: now),
           isFalse);
       expect(
@@ -452,7 +450,7 @@ void main() {
               now: now),
           0);
 
-      // Attempt 7: Must be BLOCKED immediately
+      // Attempt 3: Must be BLOCKED immediately
       // Reset cache freshness to stale (> 2h) to isolate rate limiter check
       final cacheKey = resourceCacheKey('schedule',
           username: 'adv_user', scope: '2026-2027-1');
@@ -469,26 +467,26 @@ void main() {
       );
       await prefs.remove('bg_schedule_last_sync_ms_adv_user');
 
-      final gateway7 = AdversarialMockGateway(
+      final gateway3 = AdversarialMockGateway(
         scheduleHandler: (u, p, {semester, forceRefresh = false}) async {
-          throw Exception('SHOULD NEVER BE CALLED ON 7TH ATTEMPT');
+          throw Exception('SHOULD NEVER BE CALLED ON 3RD ATTEMPT');
         },
       );
 
-      final result7 = await runBackgroundScheduleSync(
+      final result3 = await runBackgroundScheduleSync(
         prefs: prefs,
         username: 'adv_user',
         password: 'pwd',
         semester: '2026-2027-1',
-        gateway: gateway7,
+        gateway: gateway3,
         sessionService: sessionService,
         now: now,
       );
 
-      expect(result7, isFalse,
-          reason: '7th attempt must be blocked by rate limiter');
-      expect(gateway7.scheduleCallCount, 0,
-          reason: 'ZERO network calls made on 7th attempt');
+      expect(result3, isFalse,
+          reason: '3rd attempt must be blocked by rate limiter');
+      expect(gateway3.scheduleCallCount, 0,
+          reason: 'ZERO network calls made on 3rd attempt');
     });
 
     test(
@@ -499,17 +497,15 @@ void main() {
       final now = DateTime(2026, 9, 19, 15, 0, 0);
 
       // 1 attempt 61 minutes ago (expired from sliding window)
-      // 5 attempts within last 35 minutes (active, spaced by 6 min)
+      // 1 attempt 20 minutes ago (active, satisfies minInterval=15m)
       await sessionService.recordAutoLoginAttempt('adv_user',
           now: now.subtract(const Duration(minutes: 61)));
-      for (var i = 1; i <= 5; i++) {
-        await sessionService.recordAutoLoginAttempt(
-          'adv_user',
-          now: now.subtract(Duration(minutes: 36 - i * 6)),
-        );
-      }
+      await sessionService.recordAutoLoginAttempt(
+        'adv_user',
+        now: now.subtract(const Duration(minutes: 20)),
+      );
 
-      // Active attempts count is 5, not 6
+      // Active attempts count is 1, not 2
       expect(await sessionService.canAttemptAutoLogin('adv_user', now: now),
           isTrue);
       expect(
@@ -544,13 +540,15 @@ void main() {
       final sessionService = SessionService();
       final now = DateTime(2026, 9, 19, 16, 0, 0);
 
-      // Max out account A (6 attempts spaced by 6m)
-      for (var i = 0; i < 6; i++) {
-        await sessionService.recordAutoLoginAttempt(
-          'account_A',
-          now: now.subtract(Duration(minutes: 40 - i * 6)),
-        );
-      }
+      // Max out account A (2 attempts spaced by 20m)
+      await sessionService.recordAutoLoginAttempt(
+        'account_A',
+        now: now.subtract(const Duration(minutes: 40)),
+      );
+      await sessionService.recordAutoLoginAttempt(
+        'account_A',
+        now: now.subtract(const Duration(minutes: 20)),
+      );
       expect(await sessionService.canAttemptAutoLogin('account_A', now: now),
           isFalse);
 

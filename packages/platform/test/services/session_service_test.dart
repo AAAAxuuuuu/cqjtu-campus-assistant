@@ -54,44 +54,43 @@ void main() {
   );
 
   test(
-      'auto-login rate limiter enforces 6 attempts per hour limit and 5-min interval',
+      'auto-login rate limiter enforces 2 attempts per hour limit and 15-min interval',
       () async {
     final service = SessionService();
     final baseTime = DateTime(2026, 9, 16, 12, 0, 0);
 
-    // Initial state: full quota of 6
+    // Initial state: full quota of 2
     expect(
         await service.canAttemptAutoLogin('student-a', now: baseTime), isTrue);
     expect(
       await service.getRemainingAutoLoginAttempts('student-a', now: baseTime),
-      6,
+      2,
     );
 
     // Record 1st attempt at t=0
     await service.recordAutoLoginAttempt('student-a', now: baseTime);
     expect((await service.loadAutoLoginAttempts('student-a')).length, 1);
 
-    // At t=3 min: rejected by 5-min minimum interval check
-    final at3Min = baseTime.add(const Duration(minutes: 3));
+    // At t=10 min: rejected by 15-min minimum interval check
+    final at10Min = baseTime.add(const Duration(minutes: 10));
     expect(
-        await service.canAttemptAutoLogin('student-a', now: at3Min), isFalse);
+        await service.canAttemptAutoLogin('student-a', now: at10Min), isFalse);
 
-    // Anti-race guard in recordAutoLoginAttempt: calling record at t=3min does not append
-    await service.recordAutoLoginAttempt('student-a', now: at3Min);
+    // Anti-race guard in recordAutoLoginAttempt: calling record at t=10min does not append
+    await service.recordAutoLoginAttempt('student-a', now: at10Min);
     expect((await service.loadAutoLoginAttempts('student-a')).length, 1);
 
-    // At t=5 min: interval elapsed, permitted
-    final at5Min = baseTime.add(const Duration(minutes: 5));
-    expect(await service.canAttemptAutoLogin('student-a', now: at5Min), isTrue);
+    // At t=15 min: interval elapsed, permitted
+    final at15Min = baseTime.add(const Duration(minutes: 15));
+    expect(
+        await service.canAttemptAutoLogin('student-a', now: at15Min), isTrue);
 
-    // Record remaining 5 attempts spaced 6 minutes apart (t=6, 12, 18, 24, 30)
-    for (var i = 1; i <= 5; i++) {
-      await service.recordAutoLoginAttempt(
-        'student-a',
-        now: baseTime.add(Duration(minutes: i * 6)),
-      );
-    }
-    expect((await service.loadAutoLoginAttempts('student-a')).length, 6);
+    // Record 2nd attempt at t=16 min
+    await service.recordAutoLoginAttempt(
+      'student-a',
+      now: baseTime.add(const Duration(minutes: 16)),
+    );
+    expect((await service.loadAutoLoginAttempts('student-a')).length, 2);
 
     // Quota reached: at t=36 min, canAttempt is false, remaining is 0
     final at36Min = baseTime.add(const Duration(minutes: 36));
@@ -128,7 +127,7 @@ void main() {
         'student-a',
         now: at36Min,
       ),
-      6,
+      2,
     );
   });
 
@@ -169,56 +168,77 @@ void main() {
         isTrue);
   });
 
-  test('security failures trigger 30-minute cooldown and reset', () async {
+  test(
+      'security failure immediately triggers 24-hour cooldown, blocks auto-login, and resets',
+      () async {
     final service = SessionService();
     final baseTime = DateTime(2026, 9, 16, 12, 0, 0);
     const user = 'sec-student';
 
     expect(await service.isInSecurityCooldown(user, now: baseTime), isFalse);
+    expect(await service.canAttemptAutoLogin(user, now: baseTime), isTrue);
 
-    // 2 failures: not yet in cooldown
+    // Single security failure immediately enters 24-hour cooldown
     await service.recordSecurityFailure(user, now: baseTime);
-    await service.recordSecurityFailure(user,
-        now: baseTime.add(const Duration(minutes: 1)));
+    expect(await service.isInSecurityCooldown(user, now: baseTime), isTrue);
     expect(
-        await service.isInSecurityCooldown(user,
-            now: baseTime.add(const Duration(minutes: 2))),
-        isFalse);
+      await service.isInSecurityCooldown(
+        user,
+        now: baseTime.add(const Duration(hours: 23, minutes: 59)),
+      ),
+      isTrue,
+    );
+    expect(
+      await service.canAttemptAutoLogin(
+        user,
+        now: baseTime.add(const Duration(hours: 2)),
+      ),
+      isFalse,
+    );
+    expect(
+      await service.getRemainingAutoLoginAttempts(
+        user,
+        now: baseTime.add(const Duration(hours: 2)),
+      ),
+      0,
+    );
 
-    // 3rd failure: enters 30-min cooldown
-    await service.recordSecurityFailure(user,
-        now: baseTime.add(const Duration(minutes: 2)));
+    // After 24 hours: cooldown expired
     expect(
-        await service.isInSecurityCooldown(user,
-            now: baseTime.add(const Duration(minutes: 2))),
-        isTrue);
-    expect(
-        await service.isInSecurityCooldown(user,
-            now: baseTime.add(const Duration(minutes: 25))),
-        isTrue);
-
-    // After 30 minutes: cooldown expired
-    expect(
-        await service.isInSecurityCooldown(user,
-            now: baseTime.add(const Duration(minutes: 33))),
-        isFalse);
+      await service.isInSecurityCooldown(
+        user,
+        now: baseTime.add(const Duration(hours: 24, minutes: 1)),
+      ),
+      isFalse,
+    );
 
     // reset clears state
-    await service.recordSecurityFailure(user,
-        now: baseTime.add(const Duration(minutes: 35)));
-    await service.recordSecurityFailure(user,
-        now: baseTime.add(const Duration(minutes: 36)));
-    await service.recordSecurityFailure(user,
-        now: baseTime.add(const Duration(minutes: 37)));
+    await service.recordSecurityFailure(
+      user,
+      now: baseTime.add(const Duration(hours: 25)),
+    );
     expect(
-        await service.isInSecurityCooldown(user,
-            now: baseTime.add(const Duration(minutes: 37))),
-        isTrue);
+      await service.isInSecurityCooldown(
+        user,
+        now: baseTime.add(const Duration(hours: 25)),
+      ),
+      isTrue,
+    );
     await service.resetSecurityFailures(user);
     expect(
-        await service.isInSecurityCooldown(user,
-            now: baseTime.add(const Duration(minutes: 37))),
-        isFalse);
+      await service.isInSecurityCooldown(
+        user,
+        now: baseTime.add(const Duration(hours: 25)),
+      ),
+      isFalse,
+    );
+    expect(
+      await service.canAttemptAutoLogin(
+        user,
+        now: baseTime.add(const Duration(hours: 25)),
+      ),
+      isTrue,
+    );
   });
 
   test('sports login rate limiter enforces 5 attempts per hour', () async {
@@ -274,20 +294,24 @@ void main() {
     expect(await service.isAuthCircuitBroken(user), isFalse);
   });
 
-  test('CredentialService.save clears circuit breaker and auto-login attempts',
+  test(
+      'CredentialService.save clears circuit breaker, security cooldown, and auto-login attempts',
       () async {
     final sessionService = SessionService();
     final credService = CredentialService();
     const user = 'cred-user';
 
     await sessionService.markAuthCircuitBroken(user);
+    await sessionService.recordSecurityFailure(user);
     await sessionService.recordAutoLoginAttempt(user);
     expect(await sessionService.isAuthCircuitBroken(user), isTrue);
+    expect(await sessionService.isInSecurityCooldown(user), isTrue);
     expect((await sessionService.loadAutoLoginAttempts(user)).length, 1);
 
     await credService.save(user, 'new-secret-password');
 
     expect(await sessionService.isAuthCircuitBroken(user), isFalse);
+    expect(await sessionService.isInSecurityCooldown(user), isFalse);
     expect(await sessionService.loadAutoLoginAttempts(user), isEmpty);
     expect(await sessionService.canAttemptAutoLogin(user), isTrue);
   });

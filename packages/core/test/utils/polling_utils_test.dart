@@ -11,24 +11,24 @@ void main() {
     Duration interval(int hour) =>
         pollingInterval(DateTime(2025, 9, 1, hour, 0));
 
-    test('凌晨 0 点 → 3 小时（夜间降频）', () {
-      expect(interval(0), const Duration(hours: 3));
+    test('凌晨 0 点 → 6 小时（夜间降频）', () {
+      expect(interval(0), const Duration(hours: 6));
     });
 
-    test('凌晨 5 点 → 3 小时（夜间降频）', () {
-      expect(interval(5), const Duration(hours: 3));
+    test('凌晨 5 点 → 6 小时（夜间降频）', () {
+      expect(interval(5), const Duration(hours: 6));
     });
 
-    test('早上 6 点 → 15 分钟（白天高频）', () {
-      expect(interval(6), const Duration(minutes: 15));
+    test('早上 6 点 → 2 小时（白天低频）', () {
+      expect(interval(6), const Duration(hours: 2));
     });
 
-    test('正午 12 点 → 15 分钟', () {
-      expect(interval(12), const Duration(minutes: 15));
+    test('正午 12 点 → 2 小时', () {
+      expect(interval(12), const Duration(hours: 2));
     });
 
-    test('深夜 23 点 → 3 小时（夜间降频）', () {
-      expect(interval(23), const Duration(hours: 3));
+    test('深夜 23 点 → 6 小时（夜间降频）', () {
+      expect(interval(23), const Duration(hours: 6));
     });
 
     test(
@@ -40,7 +40,7 @@ void main() {
           shouldRunPolling(
             now: now,
             lastRunAtMs: now
-                .subtract(const Duration(minutes: 14))
+                .subtract(const Duration(minutes: 119))
                 .millisecondsSinceEpoch,
           ),
           isFalse,
@@ -48,9 +48,8 @@ void main() {
         expect(
           shouldRunPolling(
             now: now,
-            lastRunAtMs: now
-                .subtract(const Duration(minutes: 15))
-                .millisecondsSinceEpoch,
+            lastRunAtMs:
+                now.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
           ),
           isTrue,
         );
@@ -63,7 +62,7 @@ void main() {
         shouldRunPolling(
           now: now,
           lastRunAtMs:
-              now.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
+              now.subtract(const Duration(hours: 5)).millisecondsSinceEpoch,
         ),
         isFalse,
       );
@@ -71,7 +70,7 @@ void main() {
         shouldRunPolling(
           now: now,
           lastRunAtMs:
-              now.subtract(const Duration(hours: 3)).millisecondsSinceEpoch,
+              now.subtract(const Duration(hours: 6)).millisecondsSinceEpoch,
         ),
         isTrue,
       );

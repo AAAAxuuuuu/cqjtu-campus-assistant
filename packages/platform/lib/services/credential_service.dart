@@ -30,6 +30,7 @@ class CredentialService {
     await _storage.write(key: _keyPassword, value: password);
     await _storage.delete(key: 'auth_circuit_broken_$username');
     await _storage.delete(key: 'auto_login_attempts_$username');
+    await _storage.delete(key: 'security_failure_state_$username');
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_signedInUsernameKey, username);
     if (kDebugMode) {

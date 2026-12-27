@@ -40,14 +40,22 @@ class _CampusCardPageState extends ConsumerState<CampusCardPage> {
     });
   }
 
-  void _autoRefreshCardData({bool refreshPayCode = true}) => unawaited(
-    refreshCampusCardOnEntry(
-      ref.read(campusCardBalanceProvider.notifier),
-      ref.read(payCodeProvider.notifier),
-      forceRefresh: false,
-      refreshPayCode: refreshPayCode,
-    ),
-  );
+  void _autoRefreshCardData({bool refreshPayCode = true}) {
+    final balanceState = ref.read(campusCardBalanceProvider);
+    final updatedAt = balanceState.updatedAt;
+    final shouldForceBalance =
+        updatedAt == null ||
+        DateTime.now().difference(updatedAt) >= const Duration(seconds: 30);
+    unawaited(
+      refreshCampusCardOnEntry(
+        ref.read(campusCardBalanceProvider.notifier),
+        ref.read(payCodeProvider.notifier),
+        forceRefresh: false,
+        forceBalanceRefresh: shouldForceBalance,
+        refreshPayCode: refreshPayCode,
+      ),
+    );
+  }
 
   Future<void> _doRefresh({bool refreshPayCode = true}) async {
     final creds = ref.read(credentialsProvider);

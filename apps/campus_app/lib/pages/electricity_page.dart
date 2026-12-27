@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:data/data.dart';
@@ -13,8 +15,9 @@ import '../widgets/background_refresh_banner.dart';
 import '../widgets/error_view.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/spinning_refresh_button.dart';
+import 'webview_login_page.dart';
 
-class ElectricityPage extends ConsumerWidget {
+class ElectricityPage extends ConsumerStatefulWidget {
   const ElectricityPage({super.key});
 
   static Future<void> open(BuildContext context, WidgetRef ref) async {
@@ -50,7 +53,96 @@ class ElectricityPage extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ElectricityPage> createState() => _ElectricityPageState();
+}
+
+class _ElectricityPageState extends ConsumerState<ElectricityPage> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        ref.read(electricityProvider.notifier).refresh(forceRefresh: true),
+      );
+    });
+  }
+
+  Future<void> _doRefresh({bool showStatus = true}) async {
+    final creds = ref.read(credentialsProvider);
+    if (creds == null) return;
+
+    try {
+      if (showStatus) {
+        AppSnackBar.status(context, '正在获取最新电量...');
+      }
+
+      await ref
+          .read(electricityProvider.notifier)
+          .refresh(forceRefresh: true, throwOnError: true);
+
+      if (mounted) {
+        AppSnackBar.success(context, '电量已更新');
+      }
+    } catch (e) {
+      final errorStr = e.toString();
+      final needsWebLogin =
+          e is BotChallengeFailure ||
+          e is SessionExpiredFailure ||
+          e is CaptchaRequiredFailure ||
+          e is AuthInvalidFailure ||
+          errorStr.contains('449') ||
+          errorStr.contains('验证码') ||
+          errorStr.contains('过期') ||
+          errorStr.contains('上限') ||
+          errorStr.contains('未登录') ||
+          errorStr.contains('失效') ||
+          errorStr.contains('熔断') ||
+          errorStr.contains('安全防护');
+
+      if (needsWebLogin && mounted) {
+        final result = await Navigator.of(context).push<Map<String, dynamic>>(
+          MaterialPageRoute(
+            builder: (_) => WebViewLoginPage(
+              username: creds.username,
+              password: creds.password,
+            ),
+          ),
+        );
+
+        if (result != null && mounted) {
+          try {
+            await ref
+                .read(webLoginBinderProvider)
+                .bind(username: creds.username, result: result);
+            await ref
+                .read(electricityProvider.notifier)
+                .refresh(forceRefresh: true, throwOnError: true);
+            unawaited(
+              ref
+                  .read(campusCardBalanceProvider.notifier)
+                  .refresh(forceRefresh: true),
+            );
+            if (mounted) {
+              AppSnackBar.success(context, '验证通过，电量已更新');
+            }
+          } catch (injectErr) {
+            if (mounted) {
+              AppSnackBar.error(
+                context,
+                '会话恢复失败: ${formatCampusError(injectErr)}',
+              );
+            }
+          }
+        }
+      } else if (mounted) {
+        AppSnackBar.error(context, '刷新失败：${formatCampusError(e)}');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final balanceAsync = ref.watch(electricityProvider);
     final isUpdating = balanceAsync.isRefreshing && balanceAsync.hasValue;
 
@@ -66,38 +158,14 @@ class ElectricityPage extends ConsumerWidget {
               builder: (_) => const _ThresholdDialog(),
             ),
           ),
-          SpinningRefreshButton(
-            tooltip: '刷新电量',
-            onPressed: () async {
-              AppSnackBar.status(context, '正在获取最新电量...');
-
-              try {
-                await ref
-                    .read(electricityProvider.notifier)
-                    .refresh(forceRefresh: true, throwOnError: true);
-
-                if (context.mounted) {
-                  AppSnackBar.success(context, '电量已更新');
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  AppSnackBar.error(context, '刷新失败，请检查网络');
-                }
-                rethrow;
-              }
-            },
-          ),
+          SpinningRefreshButton(tooltip: '刷新电量', onPressed: () => _doRefresh()),
         ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           if (balanceAsync.shouldOfferManualRefresh)
-            BackgroundRefreshBanner(
-              onRefresh: () => ref
-                  .read(electricityProvider.notifier)
-                  .refresh(forceRefresh: true),
-            ),
+            BackgroundRefreshBanner(onRefresh: () => _doRefresh()),
           AppEntrance(
             child: balanceAsync.when(
               skipLoadingOnRefresh: true,
@@ -105,9 +173,7 @@ class ElectricityPage extends ConsumerWidget {
               loading: () => const _BalanceSkeleton(),
               error: (e, _) => ErrorView(
                 message: formatCampusError(e),
-                onRetry: () => ref
-                    .read(electricityProvider.notifier)
-                    .refresh(forceRefresh: true),
+                onRetry: () => _doRefresh(),
               ),
               data: (balance) =>
                   _BalanceCard(balance: balance, isUpdating: isUpdating),
@@ -294,7 +360,14 @@ class _RechargeCardState extends ConsumerState<_RechargeCard> {
 
       if (mounted) {
         AppSnackBar.success(context, msg);
-        ref.read(electricityProvider.notifier).refresh(forceRefresh: true);
+        unawaited(
+          ref.read(electricityProvider.notifier).refresh(forceRefresh: true),
+        );
+        unawaited(
+          ref
+              .read(campusCardBalanceProvider.notifier)
+              .refresh(forceRefresh: true),
+        );
       }
     } on ApiException catch (e) {
       if (mounted) {
@@ -451,7 +524,7 @@ class _ThresholdDialogState extends State<_ThresholdDialog> {
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  '后台每 15 分钟自动检查一次，低于阈值时推送通知\n（同一类型 6 小时内最多提醒一次）',
+                  '后台白天每 2 小时、夜间每 6 小时自动检查一次，低于阈值时推送通知\n（同一类型 6 小时内最多提醒一次）',
                   style: TextStyle(color: AppColors.textMuted, fontSize: 11),
                 ),
               ],

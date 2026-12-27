@@ -352,19 +352,21 @@ void main() {
     });
 
     test(
-        'auto-login rate limiting blocks background sync on 7th attempt within 1 hour',
+        'auto-login rate limiting blocks background sync on 3rd attempt within 1 hour',
         () async {
       final prefs = await SharedPreferences.getInstance();
       final sessionService = SessionService();
       final baseTime = DateTime(2026, 9, 19, 15, 0, 0);
 
-      // Record 6 attempts within the past 50 minutes (spaced by 8 minutes to satisfy minInterval)
-      for (var i = 0; i < 6; i++) {
-        await sessionService.recordAutoLoginAttempt(
-          'u2026',
-          now: baseTime.subtract(Duration(minutes: 50 - i * 8)),
-        );
-      }
+      // Record 2 attempts within the past 45 minutes (spaced by 20 minutes to satisfy 15-min interval)
+      await sessionService.recordAutoLoginAttempt(
+        'u2026',
+        now: baseTime.subtract(const Duration(minutes: 45)),
+      );
+      await sessionService.recordAutoLoginAttempt(
+        'u2026',
+        now: baseTime.subtract(const Duration(minutes: 25)),
+      );
 
       expect(await sessionService.canAttemptAutoLogin('u2026', now: baseTime),
           isFalse);
@@ -381,25 +383,23 @@ void main() {
         now: baseTime,
       );
 
-      expect(result, isFalse, reason: 'rate limiter must block 7th attempt');
+      expect(result, isFalse, reason: 'rate limiter must block 3rd attempt');
       expect(gateway.scheduleCallCount, 0,
           reason: 'no network request should be sent');
     });
 
     test(
-        'auto-login rate limiting allows sync when fewer than 6 attempts recorded and interval elapsed',
+        'auto-login rate limiting allows sync when fewer than 2 attempts recorded and interval elapsed',
         () async {
       final prefs = await SharedPreferences.getInstance();
       final sessionService = SessionService();
       final baseTime = DateTime(2026, 9, 19, 15, 0, 0);
 
-      // Record 5 attempts within the past 50 minutes (quota is 6)
-      for (var i = 0; i < 5; i++) {
-        await sessionService.recordAutoLoginAttempt(
-          'u2026',
-          now: baseTime.subtract(Duration(minutes: 50 - i * 8)),
-        );
-      }
+      // Record 1 attempt 20 minutes ago (quota is 2, minInterval is 15m)
+      await sessionService.recordAutoLoginAttempt(
+        'u2026',
+        now: baseTime.subtract(const Duration(minutes: 20)),
+      );
 
       expect(await sessionService.canAttemptAutoLogin('u2026', now: baseTime),
           isTrue);
@@ -434,13 +434,15 @@ void main() {
       final baseTime = DateTime(2026, 9, 19, 15, 0, 0);
       const testUser = 'u2026_balance_rl';
 
-      // Pre-fill 6 attempts to exhaust rate limit
-      for (var i = 0; i < 6; i++) {
-        await sessionService.recordAutoLoginAttempt(
-          testUser,
-          now: baseTime.subtract(Duration(minutes: 50 - i * 8)),
-        );
-      }
+      // Pre-fill 2 attempts to exhaust rate limit
+      await sessionService.recordAutoLoginAttempt(
+        testUser,
+        now: baseTime.subtract(const Duration(minutes: 45)),
+      );
+      await sessionService.recordAutoLoginAttempt(
+        testUser,
+        now: baseTime.subtract(const Duration(minutes: 25)),
+      );
       expect(await sessionService.canAttemptAutoLogin(testUser, now: baseTime),
           isFalse);
 
@@ -1309,6 +1311,169 @@ void main() {
 
       expect(syncResult, isFalse);
       expect(scheduleCalls, 0);
+    });
+
+    test(
+        'runLocalAndroidBalanceChecks skips all checks during security cooldown and records security failure on CaptchaRequiredFailure',
+        () async {
+      final prefs = await SharedPreferences.getInstance();
+      final plugin = FlutterLocalNotificationsPlugin();
+      final sessionService = SessionService();
+      const testUser = 'u_bg_captcha';
+
+      var elecCalls = 0;
+      var cardCalls = 0;
+      final gateway = MockScheduleGateway(
+        elecHandler: (username, password,
+            {dormParams, forceRefresh = false}) async {
+          elecCalls++;
+          throw const CaptchaRequiredFailure('需要滑块验证');
+        },
+        cardHandler: (username, password, {forceRefresh = false}) async {
+          cardCalls++;
+          return '50.00';
+        },
+        sessionStore: sessionService,
+      );
+
+      final firstOk = await runLocalAndroidBalanceChecks(
+        prefs: prefs,
+        plugin: plugin,
+        username: testUser,
+        password: 'pwd',
+        elecThreshold: 10.0,
+        cardThreshold: 20.0,
+        dormParams: {'buildid': 'B1', 'roomid': '101'},
+        sessionService: sessionService,
+        gateway: gateway,
+      );
+
+      expect(firstOk, isFalse);
+      expect(elecCalls, 1);
+      expect(cardCalls, 0);
+      expect(await sessionService.isInSecurityCooldown(testUser), isTrue);
+
+      final secondOk = await runLocalAndroidBalanceChecks(
+        prefs: prefs,
+        plugin: plugin,
+        username: testUser,
+        password: 'pwd',
+        elecThreshold: 10.0,
+        cardThreshold: 20.0,
+        dormParams: {'buildid': 'B1', 'roomid': '101'},
+        sessionService: sessionService,
+        gateway: gateway,
+      );
+      expect(secondOk, isFalse);
+      expect(elecCalls, 1);
+      expect(cardCalls, 0);
+    });
+
+    test(
+        'runLocalAndroidBalanceChecks with allowSilentPasswordLogin=false uses ecard cookies without hitting jwgln or POSTing password',
+        () async {
+      final prefs = await SharedPreferences.getInstance();
+      final plugin = FlutterLocalNotificationsPlugin();
+      final sessionService = SessionService();
+      const testUser = 'u_bg_decoupled';
+      await sessionService.saveEcardCookies(testUser, 'SESSION=ecard-ok');
+
+      final requestedHosts = <String>[];
+      final casPosts = <Uri>[];
+      final gateway = DirectSchoolCampusGateway(
+        sessionStore: sessionService,
+        allowSilentPasswordLogin: false,
+        transport: (method, uri, {headers, body}) async {
+          requestedHosts.add(uri.host);
+          if (method == 'POST' && uri.host == 'ids.cqjtu.edu.cn') {
+            casPosts.add(uri);
+          }
+          if (uri.host == 'jwgln.cqjtu.edu.cn') {
+            return const SchoolHttpResponse(
+              statusCode: 412,
+              headers: {'content-type': 'text/html'},
+              body: r'<html><script>$_ts=1;var r="m";</script></html>',
+            );
+          }
+          if (uri.path.contains('payele')) {
+            return const SchoolHttpResponse(
+              statusCode: 200,
+              headers: {'content-type': 'text/html'},
+              body: '<html><body>ecard payele ok</body></html>',
+            );
+          }
+          if (uri.path.contains('eleresult')) {
+            return const SchoolHttpResponse(
+              statusCode: 200,
+              headers: {'content-type': 'text/html'},
+              body:
+                  '<html><body><div class="weui-cells"><label class="weui-label">剩余电量</label></div><div class="weui-cell__bd">42.10</div></body></html>',
+            );
+          }
+          return const SchoolHttpResponse(
+            statusCode: 200,
+            headers: {'content-type': 'text/html'},
+            body:
+                '<html><body><div><p>账户余额</p></div><div><span>99.50</span></div></body></html>',
+          );
+        },
+      );
+
+      final ok = await runLocalAndroidBalanceChecks(
+        prefs: prefs,
+        plugin: plugin,
+        username: testUser,
+        password: 'pwd',
+        elecThreshold: 10.0,
+        cardThreshold: 20.0,
+        dormParams: {'buildid': 'B1', 'roomid': '101'},
+        sessionService: sessionService,
+        gateway: gateway,
+      );
+
+      expect(ok, isTrue);
+      expect(requestedHosts.contains('jwgln.cqjtu.edu.cn'), isFalse);
+      expect(casPosts, isEmpty);
+    });
+
+    test(
+        'runLocalAndroidBalanceChecks with allowSilentPasswordLogin=false sends 0 CAS POSTs when cookies are expired',
+        () async {
+      final prefs = await SharedPreferences.getInstance();
+      final plugin = FlutterLocalNotificationsPlugin();
+      final sessionService = SessionService();
+      const testUser = 'u_bg_expired';
+
+      final casPosts = <Uri>[];
+      final gateway = DirectSchoolCampusGateway(
+        sessionStore: sessionService,
+        allowSilentPasswordLogin: false,
+        transport: (method, uri, {headers, body}) async {
+          if (method == 'POST' && uri.host == 'ids.cqjtu.edu.cn') {
+            casPosts.add(uri);
+          }
+          return const SchoolHttpResponse(
+            statusCode: 200,
+            headers: {'content-type': 'text/html'},
+            body: '<html><body>authserver/login</body></html>',
+          );
+        },
+      );
+
+      final ok = await runLocalAndroidBalanceChecks(
+        prefs: prefs,
+        plugin: plugin,
+        username: testUser,
+        password: 'pwd',
+        elecThreshold: 10.0,
+        cardThreshold: 20.0,
+        dormParams: {'buildid': 'B1', 'roomid': '101'},
+        sessionService: sessionService,
+        gateway: gateway,
+      );
+
+      expect(ok, isFalse);
+      expect(casPosts, isEmpty);
     });
   });
 }

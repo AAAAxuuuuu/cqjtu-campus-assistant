@@ -50,6 +50,13 @@ class _ScriptedTransport {
     List<int>? body,
   }) async {
     requests.add((method: method, uri: uri, headers: headers, body: body));
+    if (uri.path.contains('checkNeedCaptcha.htl')) {
+      return const SchoolHttpResponse(
+        statusCode: 200,
+        headers: {'content-type': 'application/json'},
+        body: '{"isNeed":false}',
+      );
+    }
     if (handlers.isEmpty) {
       return SchoolHttpResponse(statusCode: 404, headers: const {}, body: '');
     }
@@ -761,7 +768,7 @@ void main() {
             isA<SessionExpiredFailure>().having(
               (e) => e.message,
               'message',
-              contains('自动登录已达每小时上限（6次）'),
+              contains('自动登录已达每小时上限（2次）'),
             ),
           ),
         );

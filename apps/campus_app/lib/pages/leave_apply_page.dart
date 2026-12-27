@@ -287,6 +287,7 @@ class _LeaveApplyPageState extends ConsumerState<LeaveApplyPage> {
       _shouldAutofillKnownCredentials(url);
 
   bool _shouldAutofillKnownCredentials(String url) =>
+      url.contains('ids.cqjtu.edu.cn/authserver/login') ||
       Uri.tryParse(url)?.host.toLowerCase() == 'zhxg.cqjtu.edu.cn';
 
   Future<void> _autofillKnownCredentials() async {
@@ -301,17 +302,26 @@ class _LeaveApplyPageState extends ConsumerState<LeaveApplyPage> {
         var password = $password;
         var attempts = 0;
 
+        function scopeRoot() {
+          return document.querySelector('.login-main .m-account') ||
+            document.querySelector('.login-main') ||
+            document;
+        }
+
         function findUsername() {
-          return document.getElementById('username') ||
-            document.querySelector('input[name="username"], input[name="account"], input[name="userName"], input[name="userNo"], input[autocomplete="username"], input[placeholder*="账号"], input[placeholder*="学号"]');
+          var root = scopeRoot();
+          return root.querySelector('#username, input[name="username"], input[name="account"], input[name="userName"], input[name="userNo"], input[autocomplete="username"], input[placeholder*="账号"], input[placeholder*="学号"]') ||
+            document.getElementById('username');
         }
 
         function findPassword() {
-          return document.getElementById('password') ||
-            document.querySelector('input[name="password"], input[type="password"], input[autocomplete="current-password"], input[placeholder*="密码"]');
+          var root = scopeRoot();
+          return root.querySelector('#password, input[name="password"], input[type="password"], input[autocomplete="current-password"], input[placeholder*="密码"]') ||
+            document.getElementById('password');
         }
 
         function setValue(input, value) {
+          input.removeAttribute('readonly');
           var setter = Object.getOwnPropertyDescriptor(
             HTMLInputElement.prototype,
             'value'
@@ -320,6 +330,7 @@ class _LeaveApplyPageState extends ConsumerState<LeaveApplyPage> {
           input.dispatchEvent(new Event('input', { bubbles: true }));
           input.dispatchEvent(new Event('change', { bubbles: true }));
           input.dispatchEvent(new Event('blur', { bubbles: true }));
+          input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
         }
 
         function fill() {
@@ -328,6 +339,17 @@ class _LeaveApplyPageState extends ConsumerState<LeaveApplyPage> {
           if (!userInput || !passwordInput) return false;
           if (!userInput.value) setValue(userInput, username);
           if (!passwordInput.value) setValue(passwordInput, password);
+          var root = scopeRoot();
+          var rem = root.querySelector('#rememberMe, input[name="rememberMe"]') ||
+            document.getElementById('rememberMe') ||
+            document.querySelector('input[name="rememberMe"]');
+          if (rem && !rem.checked) {
+            rem.click();
+            if (!rem.checked) {
+              rem.checked = true;
+              rem.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
           try { LeaveAutofill.postMessage('username,password'); } catch (_) {}
           return true;
         }

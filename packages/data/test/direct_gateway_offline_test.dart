@@ -167,6 +167,13 @@ class _ScriptedTransport {
     List<int>? body,
   }) async {
     requests.add((method: method, uri: uri, headers: headers, body: body));
+    if (uri.path.contains('checkNeedCaptcha.htl')) {
+      return const SchoolHttpResponse(
+        statusCode: 200,
+        headers: {'content-type': 'application/json'},
+        body: '{"isNeed":false}',
+      );
+    }
     if (handlers.isEmpty) {
       return SchoolHttpResponse(statusCode: 404, headers: const {}, body: '');
     }
@@ -350,13 +357,16 @@ void main() {
       );
 
       expect(balance, '66.80');
-      expect(transport.requests, hasLength(5));
+      final nonCaptchaRequests = transport.requests
+          .where((r) => !r.uri.path.contains('checkNeedCaptcha.htl'))
+          .toList();
+      expect(nonCaptchaRequests, hasLength(5));
 
-      final loginPost = transport.requests[1];
+      final loginPost = nonCaptchaRequests[1];
       expect(loginPost.method, 'POST');
       expect(loginPost.uri.host, 'ids.cqjtu.edu.cn');
 
-      final serviceGet = transport.requests[2];
+      final serviceGet = nonCaptchaRequests[2];
       expect(serviceGet.method, 'GET');
       expect(serviceGet.uri.host, 'jwgln.cqjtu.edu.cn');
       expect(serviceGet.uri.path, contains('xsMain'));
@@ -538,9 +548,14 @@ void main() {
       final result = await gateway.getSchedule('123456789012', 'secret');
 
       expect(result.courses, hasLength(2));
-      // Two full CAS logins: login page GETs appear twice.
+      // Two full CAS logins: login page GETs (excluding checkNeedCaptcha.htl) appear twice.
       final loginPageGets = transport.requests
-          .where((r) => r.method == 'GET' && r.uri.host == 'ids.cqjtu.edu.cn')
+          .where(
+            (r) =>
+                r.method == 'GET' &&
+                r.uri.host == 'ids.cqjtu.edu.cn' &&
+                !r.uri.path.contains('checkNeedCaptcha.htl'),
+          )
           .length;
       expect(loginPageGets, 2);
     });

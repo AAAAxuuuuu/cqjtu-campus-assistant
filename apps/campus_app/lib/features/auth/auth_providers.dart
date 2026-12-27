@@ -65,7 +65,7 @@ void ensureCredentialPassword(({String username, String password}) creds) {
   }
 }
 
-/// Indicates whether the current account has hit the 1-hour 6-attempts auto-login limit, min 5-min interval.
+/// Indicates whether the current account has hit the 1-hour 2-attempts auto-login limit, min 15-min interval.
 final autoLoginRateLimitedProvider = StateProvider<bool>((ref) => false);
 
 /// Indicates whether the current account has hit the 1-hour 5-attempts manual login failure limit.

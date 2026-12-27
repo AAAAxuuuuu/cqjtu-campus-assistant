@@ -40,8 +40,10 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     final previousUsername = ref.read(credentialsProvider)?.username.trim();
     await ref.read(credentialServiceProvider).save(username, password);
     ref.read(credentialsProvider.notifier).set(username, password);
-    await ref.read(sessionServiceProvider).clearAutoLoginAttempts(username);
-    await ref.read(sessionServiceProvider).resetAuthCircuitBreaker(username);
+    final sessionService = ref.read(sessionServiceProvider);
+    await sessionService.clearAutoLoginAttempts(username);
+    await sessionService.resetAuthCircuitBreaker(username);
+    await sessionService.resetSecurityFailures(username);
     final gateway = ref.read(campusGatewayProvider);
     if (gateway is DirectSchoolCampusGateway) {
       await gateway.resetAuthCircuitBreaker(username);
@@ -53,7 +55,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
         previousUsername != username) {
       resetAccountBoundProviders(ref);
     }
-    ref.read(zoveTokenRefreshProvider.notifier).requestRefresh();
   }
 
   Future<void> _login() async {

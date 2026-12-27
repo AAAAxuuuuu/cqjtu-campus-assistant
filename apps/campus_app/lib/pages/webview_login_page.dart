@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:data/data.dart';
 import 'package:flutter/material.dart';
@@ -135,21 +136,46 @@ class _WebViewLoginPageState extends State<WebViewLoginPage> {
   }
 
   Future<void> _autofillCredentials() async {
+    final encodedUsername = jsonEncode(widget.username);
+    final encodedPassword = jsonEncode(widget.password);
     await _controller.runJavaScript('''
       setTimeout(function () {
-        var u = document.getElementById('username');
-        var p = document.getElementById('password');
+        var root = document.querySelector('.login-main .m-account') ||
+          document.querySelector('.login-main') ||
+          document;
+        var u = root.querySelector('#username, input[name="username"]') ||
+          document.getElementById('username');
+        var p = root.querySelector('#password, input[name="password"], input[type="password"]') ||
+          document.getElementById('password');
         if (u && p) {
-          u.value = '${widget.username}';
-          p.value = '${widget.password}';
+          p.removeAttribute('readonly');
+          var setter = Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            'value'
+          ).set;
+          if (setter) {
+            setter.call(u, $encodedUsername);
+            setter.call(p, $encodedPassword);
+          } else {
+            u.value = $encodedUsername;
+            p.value = $encodedPassword;
+          }
           u.dispatchEvent(new Event('input', { bubbles: true }));
+          u.dispatchEvent(new Event('change', { bubbles: true }));
+          u.dispatchEvent(new Event('blur', { bubbles: true }));
+          u.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
           p.dispatchEvent(new Event('input', { bubbles: true }));
+          p.dispatchEvent(new Event('change', { bubbles: true }));
         }
-        var rem = document.getElementById('rememberMe') || document.querySelector('input[name="rememberMe"]');
+        var rem = root.querySelector('#rememberMe, input[name="rememberMe"]') ||
+          document.getElementById('rememberMe') ||
+          document.querySelector('input[name="rememberMe"]');
         if (rem && !rem.checked) {
           rem.click();
-          rem.checked = true;
-          rem.dispatchEvent(new Event('change', { bubbles: true }));
+          if (!rem.checked) {
+            rem.checked = true;
+            rem.dispatchEvent(new Event('change', { bubbles: true }));
+          }
         }
       }, 300);
     ''');
@@ -460,8 +486,13 @@ class _WebViewLoginPageState extends State<WebViewLoginPage> {
         if (window.__credential_bridge_installed__) return;
         window.__credential_bridge_installed__ = true;
 
-        var pwdInput = document.getElementById('password');
-        var form = document.querySelector('form');
+        var root = document.querySelector('.login-main .m-account') ||
+          document.querySelector('.login-main') ||
+          document;
+        var pwdInput = root.querySelector('#password, input[name="password"], input[type="password"]') ||
+          document.getElementById('password');
+        var form = document.querySelector('.login-main .loginFromClass') ||
+          document.querySelector('form');
 
         function reportPassword() {
           try {

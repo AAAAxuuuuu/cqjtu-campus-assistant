@@ -169,14 +169,14 @@ abstract mixin class SelfHostedSessionStore {
   Future<bool> canAttemptAutoLogin(
     String username, {
     DateTime? now,
-    int maxAttemptsPerHour = 6,
+    int maxAttemptsPerHour = 2,
   }) async =>
       true;
 
   Future<bool> isAutoLoginHourlyLimitReached(
     String username, {
     DateTime? now,
-    int maxAttemptsPerHour = 6,
+    int maxAttemptsPerHour = 2,
   }) async =>
       true;
 

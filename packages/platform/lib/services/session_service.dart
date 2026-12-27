@@ -8,13 +8,13 @@ final sessionServiceProvider = Provider<SessionService>(
 );
 
 class SessionService implements SelfHostedSessionStore {
-  static const int maxAutoLoginAttemptsPerHour = 6;
-  static const Duration minAutoLoginInterval = Duration(minutes: 5);
+  static const int maxAutoLoginAttemptsPerHour = 2;
+  static const Duration minAutoLoginInterval = Duration(minutes: 15);
   static const int maxManualLoginAttemptsPerHour = 5;
   static const int maxSportsLoginAttemptsPerHour = 5;
-  static const int maxSecurityFailuresBeforeCooldown = 3;
-  static const Duration securityCooldownDuration = Duration(minutes: 30);
-  static const Duration securityFailureTtl = Duration(hours: 1);
+  static const int maxSecurityFailuresBeforeCooldown = 1;
+  static const Duration securityCooldownDuration = Duration(hours: 24);
+  static const Duration securityFailureTtl = Duration(hours: 24);
 
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -237,6 +237,9 @@ class SessionService implements SelfHostedSessionStore {
     if (await isAuthCircuitBroken(username)) {
       return false;
     }
+    if (await isInSecurityCooldown(username, now: now)) {
+      return false;
+    }
     final current = now ?? DateTime.now();
     final cutoff =
         current.subtract(const Duration(hours: 1)).millisecondsSinceEpoch;
@@ -276,6 +279,9 @@ class SessionService implements SelfHostedSessionStore {
     int maxAttemptsPerHour = maxAutoLoginAttemptsPerHour,
   }) async {
     if (await isAuthCircuitBroken(username)) {
+      return 0;
+    }
+    if (await isInSecurityCooldown(username, now: now)) {
       return 0;
     }
     final current = now ?? DateTime.now();

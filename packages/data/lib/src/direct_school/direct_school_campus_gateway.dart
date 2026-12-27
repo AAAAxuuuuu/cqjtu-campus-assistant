@@ -220,9 +220,24 @@ class ManualCookieJar {
   bool hasCookieForHost(String host, String name) {
     host = host.toLowerCase();
     final lowerName = name.toLowerCase();
+    final now = DateTime.now();
     return _store.values.any(
       (entry) =>
+          (entry.cookie.expires == null ||
+              entry.cookie.expires!.isAfter(now)) &&
           entry.cookie.name.toLowerCase() == lowerName &&
+          (host == entry.domain || host.endsWith('.${entry.domain}')),
+    );
+  }
+
+  /// Whether the jar holds any non-expired cookie matching [host] (exact or subdomain).
+  bool hasAnyCookieForHost(String host) {
+    host = host.toLowerCase();
+    final now = DateTime.now();
+    return _store.values.any(
+      (entry) =>
+          (entry.cookie.expires == null ||
+              entry.cookie.expires!.isAfter(now)) &&
           (host == entry.domain || host.endsWith('.${entry.domain}')),
     );
   }
@@ -834,6 +849,43 @@ class _CasAuthenticator {
     return false;
   }
 
+  /// Query CAS whether [username] currently requires a slider or image captcha.
+  Future<bool> checkNeedCaptcha(String username) async {
+    try {
+      final checkUri = Uri.parse(_config.casLoginUrl).resolve(
+        'checkNeedCaptcha.htl',
+      );
+      final res = await _httpClient.get(
+        checkUri.toString(),
+        queryParams: {
+          'username': username,
+          '_': DateTime.now().millisecondsSinceEpoch.toString(),
+        },
+        allowChallenge: true,
+      );
+      if (res.statusCode != 200) return false;
+      final trimmed = res.body.trim();
+      if (trimmed.toLowerCase() == 'true') return true;
+      if (trimmed.isEmpty) return false;
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        final isNeed = decoded['isNeed'];
+        if (isNeed == true ||
+            isNeed == 1 ||
+            isNeed?.toString().toLowerCase() == 'true') {
+          return true;
+        }
+      }
+      return false;
+    } catch (e) {
+      dev.log(
+        '[_CasAuth] checkNeedCaptcha probe failed: $e',
+        name: 'DirectSchool',
+      );
+      return false;
+    }
+  }
+
   /// Perform full CAS login. Returns the username on success.
   Future<String> login(String username, String password) async {
     dev.log(
@@ -915,10 +967,19 @@ class _CasAuthenticator {
       throw const SchoolSystemChangedFailure('登录页面缺少加密盐值');
     }
 
-    // Step 4: Encrypt password
+    // Step 4.5: Check server-side slider/image captcha requirement before POSTing credentials
+    if (await checkNeedCaptcha(username)) {
+      dev.log(
+        '[_CasAuth] checkNeedCaptcha reported verification required for ${_redactIdentifier(username)}',
+        name: 'DirectSchool',
+      );
+      throw const CaptchaRequiredFailure('统一认证当前需要滑块或图形验证，请使用网页登录完成验证');
+    }
+
+    // Step 5: Encrypt password
     final encryptedPwd = _CasPasswordEncryptor.encrypt(password, salt);
 
-    // Step 5: POST login form
+    // Step 6: POST login form (allowChallenge so CASTGC minted before a 412 callback is preserved)
     final loginResult = await _httpClient.post(
       _config.casLoginUrl,
       formBody: {
@@ -932,11 +993,12 @@ class _CasAuthenticator {
         'rmShown': '1',
         'lt': '',
       },
+      allowChallenge: true,
     );
 
     final resultBody = loginResult.body;
 
-    // Step 6: Evaluate result — check for login error / password invalid
+    // Step 7: Evaluate result — check for login error / password invalid
     if (_containsCaptcha(resultBody)) {
       throw const CaptchaRequiredFailure();
     }
@@ -948,6 +1010,8 @@ class _CasAuthenticator {
         name: 'DirectSchool',
       );
       if (extractedError.contains('验证码') ||
+          extractedError.contains('滑块') ||
+          extractedError.contains('安全验证') ||
           extractedError.toLowerCase().contains('captcha')) {
         throw CaptchaRequiredFailure(extractedError);
       }
@@ -1226,7 +1290,6 @@ class _CasAuthenticator {
         lower.contains('无效凭据') ||
         lower.contains('无效的凭据') ||
         lower.contains('身份认证失败') ||
-        lower.contains('showerrortip') ||
         lower.contains('password error') ||
         lower.contains('bad credentials') ||
         lower.contains('invalid credentials') ||
@@ -1239,24 +1302,22 @@ class _CasAuthenticator {
 
   String? _extractLoginErrorMessage(String html) {
     final document = html_parser.parse(html);
-    final errorElem = document.getElementById('showErrorTip') ??
-        document.getElementById('msg') ??
-        document.getElementById('error') ??
-        document.querySelector('.error_tip') ??
-        document.querySelector('.err_msg') ??
-        document.querySelector('.error-message');
-
-    final text = errorElem?.text.trim();
-    if (text != null && text.isNotEmpty) {
-      return text;
+    final candidates = document.querySelectorAll(
+      '#showErrorTip, #msg, #error, .error_tip, .err_msg, .error-message',
+    );
+    for (final element in candidates) {
+      final text = element.text.trim();
+      if (text.isNotEmpty) {
+        return text;
+      }
     }
 
-    final match = RegExp(
+    final matches = RegExp(
       'id=["\']showErrorTip["\'][^>]*>(.*?)</span>',
       caseSensitive: false,
       dotAll: true,
-    ).firstMatch(html);
-    if (match != null) {
+    ).allMatches(html);
+    for (final match in matches) {
       final raw = match.group(1)?.replaceAll(RegExp(r'<[^>]*>'), '').trim();
       if (raw != null && raw.isNotEmpty) return raw;
     }
@@ -2214,13 +2275,16 @@ class DirectSchoolCampusGateway implements CampusGateway {
     SchoolSystemConfig? config,
     SelfHostedSessionStore? sessionStore,
     SchoolHttpTransport? transport,
+    bool allowSilentPasswordLogin = true,
   })  : _config = config ?? const SchoolSystemConfig(),
         _sessionStore = sessionStore,
-        _transport = transport;
+        _transport = transport,
+        _allowSilentPasswordLogin = allowSilentPasswordLogin;
 
   final SchoolSystemConfig _config;
   final SelfHostedSessionStore? _sessionStore;
   final SchoolHttpTransport? _transport;
+  final bool _allowSilentPasswordLogin;
 
   // Lazy-initialized per-user state
   final Map<String, _UserSession> _sessions = {};
@@ -2276,6 +2340,7 @@ class DirectSchoolCampusGateway implements CampusGateway {
         _config,
         _sessionStore,
         _transport,
+        allowSilentPasswordLogin: _allowSilentPasswordLogin,
         isCircuitBroken: isAuthCircuitBroken,
         markCircuitBroken: markAuthCircuitBroken,
         resetCircuitBreaker: resetAuthCircuitBreaker,
@@ -2686,7 +2751,10 @@ class DirectSchoolCampusGateway implements CampusGateway {
     Map<String, String>? dormParams,
   }) async {
     final session = _session(username);
-    await session.ensureAuth(username, password);
+    if (forceRefresh) {
+      session.resetSilentLoginState();
+    }
+    final ecardReady = await session.ensureEcardSession(username, password);
 
     if (dormParams == null ||
         dormParams['roomid'] == null ||
@@ -2694,10 +2762,12 @@ class DirectSchoolCampusGateway implements CampusGateway {
       throw const DormNotConfiguredFailure();
     }
 
-    // Ensure e-card SSO authorization
-    final ecardOk = await session.ensureEcardAuth(username);
-    if (!ecardOk) {
-      return '查询失败';
+    // Ensure e-card SSO authorization only if ensureEcardSession did not already verify it
+    if (!ecardReady) {
+      final ecardOk = await session.ensureEcardAuth(username);
+      if (!ecardOk) {
+        return '查询失败';
+      }
     }
 
     try {
@@ -2733,11 +2803,13 @@ class DirectSchoolCampusGateway implements CampusGateway {
     if (forceRefresh) {
       session.resetSilentLoginState();
     }
-    await session.ensureAuth(username, password);
+    final ecardReady = await session.ensureEcardSession(username, password);
 
-    final ecardOk = await session.ensureEcardAuth(username);
-    if (!ecardOk) {
-      return '一卡通授权失败，请检查登录状态';
+    if (!ecardReady) {
+      final ecardOk = await session.ensureEcardAuth(username);
+      if (!ecardOk) {
+        return '一卡通授权失败，请检查登录状态';
+      }
     }
 
     try {
@@ -2757,11 +2829,12 @@ class DirectSchoolCampusGateway implements CampusGateway {
     Map<String, String>? dormParams,
   }) async {
     final session = _session(username);
+    var ecardReady = false;
     if (password != null && password.isNotEmpty) {
-      await session.ensureAuth(username, password);
+      ecardReady = await session.ensureEcardSession(username, password);
     }
     // Password should have been cached from a prior login
-    if (!session.isAuthenticated) {
+    if (!ecardReady && !session.isAuthenticated) {
       throw const AuthInvalidFailure('请先登录后再充值');
     }
 
@@ -2771,9 +2844,11 @@ class DirectSchoolCampusGateway implements CampusGateway {
       throw const DormNotConfiguredFailure();
     }
 
-    final ecardOk = await session.ensureEcardAuth(username);
-    if (!ecardOk) {
-      return '一卡通授权失败，无法充值';
+    if (!ecardReady) {
+      final ecardOk = await session.ensureEcardAuth(username);
+      if (!ecardOk) {
+        return '一卡通授权失败，无法充值';
+      }
     }
 
     try {
@@ -2808,16 +2883,19 @@ class DirectSchoolCampusGateway implements CampusGateway {
   @override
   Future<String> getPayCodeToken(String username, {String? password}) async {
     final session = _session(username);
+    var ecardReady = false;
     if (password != null && password.isNotEmpty) {
-      await session.ensureAuth(username, password);
+      ecardReady = await session.ensureEcardSession(username, password);
     }
-    if (!session.isAuthenticated) {
+    if (!ecardReady && !session.isAuthenticated) {
       throw const AuthInvalidFailure('请先登录后再获取付款码');
     }
 
-    final ecardOk = await session.ensureEcardAuth(username);
-    if (!ecardOk) {
-      throw const SessionExpiredFailure('一卡通授权失效，请重试');
+    if (!ecardReady) {
+      final ecardOk = await session.ensureEcardAuth(username);
+      if (!ecardOk) {
+        throw const SessionExpiredFailure('一卡通授权失效，请重试');
+      }
     }
 
     try {
@@ -2841,15 +2919,18 @@ class DirectSchoolCampusGateway implements CampusGateway {
     String? password,
   }) async {
     final session = _session(username);
+    var ecardReady = false;
     if (password != null && password.isNotEmpty) {
-      await session.ensureAuth(username, password);
+      ecardReady = await session.ensureEcardSession(username, password);
     }
-    if (!session.isAuthenticated) {
+    if (!ecardReady && !session.isAuthenticated) {
       throw const AuthInvalidFailure('请先登录后再充值');
     }
 
-    final ecardOk = await session.ensureEcardAuth(username);
-    if (!ecardOk) return '';
+    if (!ecardReady) {
+      final ecardOk = await session.ensureEcardAuth(username);
+      if (!ecardOk) return '';
+    }
 
     try {
       final url =
@@ -2926,7 +3007,8 @@ class _UserSession {
     required this.isCircuitBroken,
     required this.markCircuitBroken,
     required this.resetCircuitBreaker,
-  }) {
+    bool allowSilentPasswordLogin = true,
+  }) : _allowSilentPasswordLogin = allowSilentPasswordLogin {
     _httpClient = _SchoolHttpClient(transport: _transport);
     _authenticator = _CasAuthenticator(_httpClient, _config);
   }
@@ -2934,6 +3016,7 @@ class _UserSession {
   final SchoolSystemConfig _config;
   final SelfHostedSessionStore? _sessionStore;
   final SchoolHttpTransport? _transport;
+  final bool _allowSilentPasswordLogin;
   final Future<bool> Function(String username) isCircuitBroken;
   final Future<void> Function(String username) markCircuitBroken;
   final Future<void> Function(String username) resetCircuitBreaker;
@@ -2963,6 +3046,63 @@ class _UserSession {
   _SchoolHttpClient get httpClient => _httpClient;
 
   Future<bool> isSessionValid() => _authenticator.isSessionValid();
+
+  /// Ensure e-card/electricity session without probing `jwgln.cqjtu.edu.cn`.
+  ///
+  /// Returns `true` when e-card authorization was already verified using stored
+  /// e-card cookies or a live CASTGC ticket-granting cookie. Returns `false` if
+  /// it fell back to [ensureAuth] (only when [_allowSilentPasswordLogin] is true).
+  Future<bool> ensureEcardSession(String username, String password) async {
+    _authenticator.cachePassword(password);
+
+    final isBroken = await isCircuitBroken(username);
+    if (isBroken) {
+      dev.log(
+        '[_Session] Auth circuit breaker is active for ${_redactIdentifier(username)}, blocking e-card session',
+        name: 'DirectSchool',
+      );
+      throw const AuthInvalidFailure(
+        '账号或密码错误（已熔断保护），请在应用中重新登录',
+      );
+    }
+
+    if (_silentLoginAttemptedInSession && !_authenticated) {
+      dev.log(
+        '[_Session] Silent login already attempted in this session, short-circuiting e-card for ${_redactIdentifier(username)}',
+        name: 'DirectSchool',
+      );
+      if (_lastSilentLoginFailure is CampusFailure) {
+        throw _lastSilentLoginFailure!;
+      }
+      throw const SessionExpiredFailure('单次会话内已尝试过自动登录，跳过重试');
+    }
+
+    await _restoreStoredCookies(username);
+
+    if (_httpClient._jar.hasAnyCookieForHost('ecard.cqjtu.edu.cn') ||
+        _httpClient._jar.hasCookieForHost('ids.cqjtu.edu.cn', 'CASTGC')) {
+      if (await _authenticator.authEcard()) {
+        _authenticated = true;
+        await _persistCookies(username);
+        dev.log(
+          '[_Session] E-card session ready via stored cookies/CASTGC for ${_redactIdentifier(username)}',
+          name: 'DirectSchool',
+        );
+        return true;
+      }
+    }
+
+    if (!_allowSilentPasswordLogin) {
+      dev.log(
+        '[_Session] No valid e-card/CASTGC session and silent password login disabled for ${_redactIdentifier(username)}',
+        name: 'DirectSchool',
+      );
+      throw const SessionExpiredFailure('后台无有效一卡通会话，已跳过自动密码登录');
+    }
+
+    await ensureAuth(username, password);
+    return false;
+  }
 
   /// Ensure the user is authenticated, performing login if needed.
   Future<void> ensureAuth(String username, String password) {
@@ -3032,6 +3172,14 @@ class _UserSession {
         throw const SessionExpiredFailure('触发安全防护，请稍后手动登录');
       }
 
+      if (!_allowSilentPasswordLogin) {
+        dev.log(
+          '[_Session] Silent password login disabled for ${_redactIdentifier(username)}, skipping CAS POST',
+          name: 'DirectSchool',
+        );
+        throw const SessionExpiredFailure('后台会话已失效，已跳过自动密码登录');
+      }
+
       final canAttempt =
           await _sessionStore?.canAttemptAutoLogin(username) ?? true;
       if (!canAttempt) {
@@ -3040,10 +3188,10 @@ class _UserSession {
                 false;
         if (isHourlyLimit) {
           throw const SessionExpiredFailure(
-            '自动登录已达每小时上限（6次），请稍后重试或手动登录',
+            '自动登录已达每小时上限（2次），请稍后重试或手动登录',
           );
         }
-        // 5分钟防抖冷却等内部节流：保持隐性，不向用户展示每小时上限误导文案
+        // 15分钟防抖冷却等内部节流：保持隐性，不向用户展示每小时上限误导文案
         throw const SessionExpiredFailure('会话已失效，请重新登录');
       }
       await _sessionStore?.recordAutoLoginAttempt(username);
@@ -3065,6 +3213,9 @@ class _UserSession {
       } on BotChallengeFailure catch (e) {
         _authenticated = false;
         _lastSilentLoginFailure = e;
+        if (_httpClient._jar.hasCookieForHost('ids.cqjtu.edu.cn', 'CASTGC')) {
+          await _persistCookies(username);
+        }
         rethrow;
       } on CaptchaRequiredFailure catch (e) {
         _authenticated = false;
@@ -3161,6 +3312,14 @@ class _UserSession {
           throw const SessionExpiredFailure('触发安全防护，请稍后手动登录');
         }
 
+        if (!_allowSilentPasswordLogin) {
+          dev.log(
+            '[_Session] Silent password relogin disabled for ${_redactIdentifier(username)}, skipping CAS POST',
+            name: 'DirectSchool',
+          );
+          throw const SessionExpiredFailure('后台会话已失效，已跳过自动密码登录');
+        }
+
         if (_silentLoginAttemptedInSession && !_authenticated) {
           dev.log(
             '[_Session] Silent relogin already attempted in this session, short-circuiting for ${_redactIdentifier(username)}',
@@ -3180,10 +3339,10 @@ class _UserSession {
                   false;
           if (isHourlyLimit) {
             throw const SessionExpiredFailure(
-              '自动登录已达每小时上限（6次），请稍后重试或手动登录',
+              '自动登录已达每小时上限（2次），请稍后重试或手动登录',
             );
           }
-          // 5分钟防抖冷却等内部节流：保持隐性，不向用户展示每小时上限误导文案
+          // 15分钟防抖冷却等内部节流：保持隐性，不向用户展示每小时上限误导文案
           throw const SessionExpiredFailure('会话已失效，请重新登录');
         }
         await _sessionStore?.recordAutoLoginAttempt(username);
@@ -3211,6 +3370,9 @@ class _UserSession {
       } on BotChallengeFailure catch (e) {
         _authenticated = false;
         _lastSilentLoginFailure = e;
+        if (_httpClient._jar.hasCookieForHost('ids.cqjtu.edu.cn', 'CASTGC')) {
+          await _persistCookies(username);
+        }
         rethrow;
       } on CaptchaRequiredFailure catch (e) {
         _authenticated = false;

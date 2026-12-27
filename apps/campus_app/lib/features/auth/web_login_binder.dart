@@ -25,7 +25,10 @@ class WebLoginBinder {
         await _bindSelfHosted(username: username, result: result);
     }
 
-    await ref.read(sessionServiceProvider).resetAuthCircuitBreaker(username);
+    final sessionService = ref.read(sessionServiceProvider);
+    await sessionService.resetAuthCircuitBreaker(username);
+    await sessionService.resetSecurityFailures(username);
+    await sessionService.clearManualLoginAttempts(username);
     final gateway = ref.read(campusGatewayProvider);
     if (gateway is DirectSchoolCampusGateway) {
       await gateway.resetAuthCircuitBreaker(username);
@@ -33,7 +36,6 @@ class WebLoginBinder {
 
     ref.read(autoLoginRateLimitedProvider.notifier).state = false;
     ref.read(sessionUpdateProvider.notifier).triggerRefresh();
-    ref.read(zoveTokenRefreshProvider.notifier).requestRefresh();
   }
 
   Future<void> _bindLocalAndroid({

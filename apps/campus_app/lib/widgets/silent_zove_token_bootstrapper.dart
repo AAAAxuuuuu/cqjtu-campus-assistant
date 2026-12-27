@@ -29,8 +29,7 @@ class SilentZoveTokenBootstrapper extends ConsumerStatefulWidget {
 }
 
 class _SilentZoveTokenBootstrapperState
-    extends ConsumerState<SilentZoveTokenBootstrapper>
-    with WidgetsBindingObserver {
+    extends ConsumerState<SilentZoveTokenBootstrapper> {
   static const _loginUrl =
       'https://ids.cqjtu.edu.cn/authserver/login?service=https%3A%2F%2Fjwgln.cqjtu.edu.cn%2Fjsxsd%2Fsso.jsp';
   static const _ecardEntryUrl = 'https://ecard.cqjtu.edu.cn/epay/h5/payele';
@@ -39,7 +38,6 @@ class _SilentZoveTokenBootstrapperState
   static const _casCookieUrl = 'https://ids.cqjtu.edu.cn/authserver/';
   static const _jwgCookieUrl = 'https://jwgln.cqjtu.edu.cn/jsxsd/';
   static const _ecardCookieUrl = 'https://ecard.cqjtu.edu.cn/epay/h5/';
-  static const _healthCheckInterval = Duration(minutes: 25);
   static const _cookieChannel = MethodChannel('campus_app/cookie_manager');
 
   late final WebViewController _controller;
@@ -47,17 +45,14 @@ class _SilentZoveTokenBootstrapperState
   Completer<void>? _casRedirectCompleter;
   Completer<String>? _tokenCompleter;
   String? _capturedZoveToken;
-  Timer? _healthTimer;
 
   bool _running = false;
   bool _hasSubmittedCasThisRun = false;
-  String? _lastSeenUser;
   DateTime? _lastFailureCooldown;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     ref.listenManual<int>(zoveTokenRefreshProvider, (_, next) {
       unawaited(_maybeStart(force: true));
     });
@@ -105,29 +100,6 @@ class _SilentZoveTokenBootstrapperState
           },
         ),
       );
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_maybeStart());
-    });
-    _healthTimer = Timer.periodic(_healthCheckInterval, (_) {
-      // h-zove-token can expire before the broader leave-session freshness
-      // window. Renew it on every health interval while the app is alive.
-      unawaited(_maybeStart(force: true));
-    });
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _healthTimer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(_maybeStart());
-    }
   }
 
   Future<void> _maybeStart({bool force = false}) async {
@@ -341,12 +313,12 @@ class _SilentZoveTokenBootstrapperState
       return;
     }
 
-    // 2. 检查 1 小时内自动登录频控（最多 6 次，间隔 5 分钟）
+    // 2. 检查 1 小时内自动登录频控（最多 2 次，间隔 15 分钟）
     final sessionService = ref.read(sessionServiceProvider);
     final canAttempt = await sessionService.canAttemptAutoLogin(username);
     if (!canAttempt) {
       debugPrint(
-        '[SilentZoveToken] 1-hour auto-login limit (6/hr, 5-min interval) exceeded for ${_redactUsername(username)}; '
+        '[SilentZoveToken] 1-hour auto-login limit (2/hr, 15-min interval) exceeded for ${_redactUsername(username)}; '
         'aborting silent background attempt',
       );
       _lastFailureCooldown = DateTime.now().add(const Duration(minutes: 30));
@@ -390,10 +362,29 @@ class _SilentZoveTokenBootstrapperState
               isNeedCaptcha = true;
             }
           }
-          var errElem = document.getElementById('msg') ||
-            document.querySelector('.auth_error, .show_error, #showErrorMsg, .errors');
-          var errText = errElem ? (errElem.textContent || '').trim() : '';
+          var errText = '';
+          var errSelectors = [
+            '.login-main #showErrorTip',
+            '#showErrorTip',
+            '#msg',
+            '.auth_error',
+            '.show_error',
+            '#showErrorMsg',
+            '.errors'
+          ];
+          for (var i = 0; i < errSelectors.length; i++) {
+            var nodes = document.querySelectorAll(errSelectors[i]);
+            for (var j = 0; j < nodes.length; j++) {
+              var text = (nodes[j].textContent || '').trim();
+              if (text.length > 0) {
+                errText = text;
+                break;
+              }
+            }
+            if (errText.length > 0) break;
+          }
           var isFatal = errText.indexOf('锁定') !== -1 ||
+            errText.indexOf('冻结') !== -1 ||
             errText.indexOf('错误') !== -1 ||
             errText.indexOf('无效') !== -1;
           return JSON.stringify({
@@ -438,6 +429,7 @@ class _SilentZoveTokenBootstrapperState
         }
 
         function setValue(input, value) {
+          input.removeAttribute('readonly');
           var setter = Object.getOwnPropertyDescriptor(
             HTMLInputElement.prototype,
             'value'
@@ -445,6 +437,8 @@ class _SilentZoveTokenBootstrapperState
           setter.call(input, value);
           input.dispatchEvent(new Event('input', { bubbles: true }));
           input.dispatchEvent(new Event('change', { bubbles: true }));
+          input.dispatchEvent(new Event('blur', { bubbles: true }));
+          input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
         }
 
         function fillAndSubmit() {
@@ -453,6 +447,14 @@ class _SilentZoveTokenBootstrapperState
           if (!userInput || !passwordInput) return false;
           if (!userInput.value) setValue(userInput, username);
           if (!passwordInput.value) setValue(passwordInput, password);
+          var rem = document.getElementById('rememberMe') || document.querySelector('input[name="rememberMe"]');
+          if (rem && !rem.checked) {
+            rem.click();
+            if (!rem.checked) {
+              rem.checked = true;
+              rem.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
           var button = document.querySelector('#login_submit') ||
             document.querySelector('button[type="submit"]') ||
             document.querySelector('input[type="submit"]') ||
@@ -492,6 +494,7 @@ class _SilentZoveTokenBootstrapperState
         }
 
         function setValue(input, value) {
+          input.removeAttribute('readonly');
           var setter = Object.getOwnPropertyDescriptor(
             HTMLInputElement.prototype,
             'value'
@@ -499,6 +502,8 @@ class _SilentZoveTokenBootstrapperState
           setter.call(input, value);
           input.dispatchEvent(new Event('input', { bubbles: true }));
           input.dispatchEvent(new Event('change', { bubbles: true }));
+          input.dispatchEvent(new Event('blur', { bubbles: true }));
+          input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
         }
 
         function fillAndSubmit() {
@@ -507,6 +512,14 @@ class _SilentZoveTokenBootstrapperState
           if (!userInput || !passwordInput) return false;
           if (!userInput.value) setValue(userInput, username);
           if (!passwordInput.value) setValue(passwordInput, password);
+          var rem = document.getElementById('rememberMe') || document.querySelector('input[name="rememberMe"]');
+          if (rem && !rem.checked) {
+            rem.click();
+            if (!rem.checked) {
+              rem.checked = true;
+              rem.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
           var button = document.querySelector('#login_submit') ||
             document.querySelector('button[type="submit"]') ||
             document.querySelector('input[type="submit"]') ||
@@ -573,17 +586,6 @@ class _SilentZoveTokenBootstrapperState
 
   @override
   Widget build(BuildContext context) {
-    final creds = ref.watch(credentialsProvider);
-    final username = creds?.username;
-    if (username == null) {
-      _lastSeenUser = null;
-    } else if (!_running && username != _lastSeenUser) {
-      _lastSeenUser = username;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(_maybeStart(force: true));
-      });
-    }
-
     return Offstage(
       offstage: true,
       child: SizedBox(

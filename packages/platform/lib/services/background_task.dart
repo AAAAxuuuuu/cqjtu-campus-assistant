@@ -140,8 +140,10 @@ void backgroundCallbackDispatcher() {
       );
 
       final sessionService = SessionService();
-      final sharedGateway =
-          DirectSchoolCampusGateway(sessionStore: sessionService);
+      final sharedGateway = DirectSchoolCampusGateway(
+        sessionStore: sessionService,
+        allowSilentPasswordLogin: false,
+      );
 
       var balanceAuthOk = true;
       if (runtimeMode == CampusRuntimeMode.selfHosted) {
@@ -316,7 +318,11 @@ Future<bool> runLocalAndroidBalanceChecks({
   DateTime? now,
 }) async {
   final session = sessionService ?? SessionService();
-  final gw = gateway ?? DirectSchoolCampusGateway(sessionStore: session);
+  final gw = gateway ??
+      DirectSchoolCampusGateway(
+        sessionStore: session,
+        allowSilentPasswordLogin: false,
+      );
   String? elecBalance;
   String? cardBalance;
   var authFailed = false;
@@ -350,6 +356,10 @@ Future<bool> runLocalAndroidBalanceChecks({
       debugPrint('[BG] local elec check auth invalid: $e');
       authFailed = true;
       await session.markAuthCircuitBroken(username);
+    } on CaptchaRequiredFailure catch (e) {
+      debugPrint('[BG] local elec check captcha required: $e');
+      authFailed = true;
+      await session.recordSecurityFailure(username);
     } on CampusFailure catch (e) {
       debugPrint('[BG] local elec check campus failure: $e');
       if (e is! DormNotConfiguredFailure) {
@@ -374,6 +384,10 @@ Future<bool> runLocalAndroidBalanceChecks({
       debugPrint('[BG] local card check auth invalid: $e');
       authFailed = true;
       await session.markAuthCircuitBroken(username);
+    } on CaptchaRequiredFailure catch (e) {
+      debugPrint('[BG] local card check captcha required: $e');
+      authFailed = true;
+      await session.recordSecurityFailure(username);
     } on CampusFailure catch (e) {
       debugPrint('[BG] local card check campus failure: $e');
       authFailed = true;
@@ -548,7 +562,7 @@ Future<void> backfillBalanceCaches({
 ///
 /// Adheres to:
 /// - 2-hour freshness window: skips network call if schedule was checked within 2 hours.
-/// - Auto-login rate limiting: skips if 10 attempts were made in the past 1 hour.
+/// - Auto-login rate limiting: skips if 2 attempts were made in the past 1 hour (min 15-min interval).
 /// - Defensive cache guard: never overwrites existing non-empty cache with empty courses.
 /// - Standard ResourceCacheStore persistence in SharedPreferences.
 /// - Updates desktop AppWidget and class reminders on successful fresh fetch.
@@ -584,7 +598,7 @@ Future<bool> runBackgroundScheduleSync({
     }
   }
 
-  // 2. Circuit Breaker & Auto-login Rate Limiting Check (<= 6 attempts per hour, min 5-min interval)
+  // 2. Circuit Breaker & Auto-login Rate Limiting Check (<= 2 attempts per hour, min 15-min interval)
   if (await session.isAuthCircuitBroken(username) ||
       (gateway != null && await gateway.isAuthCircuitBroken(username))) {
     debugPrint(
@@ -595,13 +609,17 @@ Future<bool> runBackgroundScheduleSync({
   final canLogin = await session.canAttemptAutoLogin(username, now: current);
   if (!canLogin) {
     debugPrint(
-      '[BG] auto-login rate limit exceeded (6/hr) for ${_redactIdentifier(username)}, skipping schedule sync',
+      '[BG] auto-login rate limit exceeded (2/hr) for ${_redactIdentifier(username)}, skipping schedule sync',
     );
     return false;
   }
 
   // 3. Network Fetch via Gateway
-  final gw = gateway ?? DirectSchoolCampusGateway(sessionStore: session);
+  final gw = gateway ??
+      DirectSchoolCampusGateway(
+        sessionStore: session,
+        allowSilentPasswordLogin: false,
+      );
   final ({List<Course> courses, String remark}) scheduleResult;
   try {
     scheduleResult = await gw.getSchedule(

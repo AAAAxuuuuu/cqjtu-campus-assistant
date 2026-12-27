@@ -24,7 +24,6 @@ import 'pages/profile_page.dart';
 import 'pages/tools_page.dart';
 import 'theme/app_theme.dart';
 import 'widgets/responsive_scaffold.dart';
-import 'widgets/silent_zove_token_bootstrapper.dart';
 import 'widgets/academic_web_bridge_widget.dart';
 
 void main() async {
@@ -60,8 +59,8 @@ void main() async {
 /// Deferred platform initialization for notifications and WorkManager.
 ///
 /// Runs after the first frame so plugin initialization never delays first
-/// paint. ExistingPeriodicWorkPolicy.keep makes the periodic registration a
-/// no-op on warm starts where the task is already registered.
+/// paint. ExistingPeriodicWorkPolicy.update ensures upgraded installs adopt
+/// the current 2-hour polling frequency instead of keeping legacy 15-min work.
 /// Completes when the next frame is painted.
 ///
 /// Exposed for tests: it is the deferral point that keeps plugin
@@ -91,9 +90,9 @@ Future<void> initializeBackgroundServices() async {
     await Workmanager().registerPeriodicTask(
       kBgTaskTag,
       kBgTaskName,
-      frequency: const Duration(minutes: 15),
+      frequency: const Duration(hours: 2),
       constraints: Constraints(networkType: NetworkType.connected),
-      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
     );
   } catch (error) {
     debugPrint('[main] background services init failed: $error');
@@ -441,7 +440,7 @@ class _MainShellState extends ConsumerState<_MainShell>
         if (creds == null) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('自动登录已达每小时上限（6次），请手动登录以继续使用'),
+            content: const Text('自动登录已达每小时上限（2次），请手动登录以继续使用'),
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 10),
             action: SnackBarAction(
@@ -474,7 +473,6 @@ class _MainShellState extends ConsumerState<_MainShell>
           destinations: _destinations,
           railDestinations: _railDestinations,
         ),
-        if (!kIsWeb) const SilentZoveTokenBootstrapper(),
         if (!kIsWeb) const AcademicWebBridgeWidget(),
       ],
     );

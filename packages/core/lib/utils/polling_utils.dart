@@ -1,5 +1,5 @@
-const daytimePollingInterval = Duration(minutes: 15);
-const nighttimePollingInterval = Duration(hours: 3);
+const daytimePollingInterval = Duration(hours: 2);
+const nighttimePollingInterval = Duration(hours: 6);
 
 bool isNightPollingWindow([DateTime? now]) {
   final hour = (now ?? DateTime.now()).hour;

@@ -187,6 +187,10 @@ class _WafTransport {
   }
 
   SchoolHttpResponse _respond(String method, Uri uri) {
+    if (uri.path.contains('checkNeedCaptcha.htl')) {
+      return _html('{"isNeed":false}',
+          headers: const {'content-type': 'application/json'});
+    }
     if (uri.host == _idsHost) {
       return method == 'GET' ? _casGet(method, uri) : _casPost(method, uri);
     }

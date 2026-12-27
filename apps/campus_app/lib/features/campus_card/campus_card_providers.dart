@@ -22,9 +22,12 @@ Future<void> refreshCampusCardOnEntry(
   CampusCardBalanceNotifier balanceNotifier,
   PayCodeNotifier payCodeNotifier, {
   bool forceRefresh = false,
+  bool? forceBalanceRefresh,
   bool refreshPayCode = false,
 }) async {
-  final balanceFuture = balanceNotifier.refresh(forceRefresh: forceRefresh);
+  final balanceFuture = balanceNotifier.refresh(
+    forceRefresh: forceBalanceRefresh ?? forceRefresh,
+  );
   if (refreshPayCode || !payCodeNotifier.hasToken) {
     await Future.wait([
       payCodeNotifier.refresh(forceRefresh: forceRefresh),
